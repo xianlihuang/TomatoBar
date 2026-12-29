@@ -2,9 +2,32 @@ import AVFoundation
 import Combine
 import SwiftUI
 
+enum TBBackgroundSound: String, CaseIterable, Identifiable {
+    case ticking, rain, waves, wind
+
+    var id: String { rawValue }
+
+    var assetName: String { rawValue }
+}
+
 final class TBPlayer: ObservableObject {
     enum Sound {
-        case windup, ding, ticking
+        case windup, ding, background
+    }
+
+    // MARK: - Preferences
+
+    @Published var isWindupEnabled: Bool {
+        didSet {
+            defaults.set(isWindupEnabled, forKey: TBPreferences.windupEnabled)
+            if isWindupEnabled {
+                if windupVolume <= 0 {
+                    windupVolume = 0.8
+                }
+            } else {
+                windupSound?.stop()
+            }
+        }
     }
 
     @Published var windupVolume: Double {
@@ -13,6 +36,19 @@ final class TBPlayer: ObservableObject {
             applyVolume(windupSound, windupVolume)
             if windupVolume <= 0 {
                 windupSound?.stop()
+            }
+        }
+    }
+
+    @Published var isDingEnabled: Bool {
+        didSet {
+            defaults.set(isDingEnabled, forKey: TBPreferences.dingEnabled)
+            if isDingEnabled {
+                if dingVolume <= 0 {
+                    dingVolume = 0.8
+                }
+            } else {
+                dingSound?.stop()
             }
         }
     }
@@ -27,59 +63,123 @@ final class TBPlayer: ObservableObject {
         }
     }
 
-    @Published var tickingVolume: Double {
+    @Published var isBackgroundSoundEnabled: Bool {
         didSet {
-            defaults.set(tickingVolume, forKey: TBPreferences.tickingVolume)
-            applyVolume(tickingSound, tickingVolume)
-
-            if tickingVolume <= 0 {
-                tickingPreviewWorkItem?.cancel()
-                tickingPreviewWorkItem = nil
-                isPreviewingTicking = false
-                tickingSound?.stop()
-                tickingSound?.currentTime = 0
-            } else if isTicking, !isPreviewingTicking {
-                tickingSound?.play()
+            defaults.set(isBackgroundSoundEnabled, forKey: TBPreferences.backgroundSoundEnabled)
+            if isBackgroundSoundEnabled {
+                if backgroundVolume <= 0 {
+                    backgroundVolume = 0.8
+                } else {
+                    resumeBackgroundIfNeeded()
+                }
+            } else {
+                if isPreviewingBackground {
+                    cancelBackgroundPreview()
+                }
+                backgroundPlayer?.stop()
+                backgroundPlayer?.currentTime = 0
             }
         }
     }
 
-    @Published private(set) var isPreviewingTicking = false
-    @Published private(set) var isTicking = false
+    @Published var backgroundSound: TBBackgroundSound {
+        didSet {
+            guard oldValue != backgroundSound else {
+                return
+            }
+            defaults.set(backgroundSound.rawValue, forKey: TBPreferences.backgroundSoundName)
+
+            // Only the selected sound is kept in memory.
+            backgroundPlayer?.stop()
+            backgroundPlayer?.currentTime = 0
+            backgroundPlayer = nil
+            loadedBackgroundSound = nil
+
+            if isPreviewingBackground {
+                resumeBackgroundPreview()
+            } else if isBackgroundPlaying {
+                resumeBackgroundIfNeeded()
+            }
+        }
+    }
+
+    @Published var backgroundVolume: Double {
+        didSet {
+            defaults.set(backgroundVolume, forKey: TBPreferences.backgroundVolume)
+            applyVolume(backgroundPlayer, backgroundVolume)
+
+            if backgroundVolume <= 0 {
+                if isPreviewingBackground {
+                    cancelBackgroundPreview()
+                }
+                backgroundPlayer?.stop()
+                backgroundPlayer?.currentTime = 0
+            } else {
+                resumeBackgroundIfNeeded()
+            }
+        }
+    }
+
+    @Published private(set) var isPreviewingBackground = false
+    @Published private(set) var isBackgroundPlaying = false
 
     private let defaults: UserDefaults
     private var windupSound: AVAudioPlayer?
     private var dingSound: AVAudioPlayer?
-    private var tickingSound: AVAudioPlayer?
-    private var tickingPreviewWorkItem: DispatchWorkItem?
+
+    /// The active ambience player. Loaded lazily and released when the user
+    /// switches to another sound, so only one loop occupies memory.
+    private var backgroundPlayer: AVAudioPlayer?
+    private var loadedBackgroundSound: TBBackgroundSound?
+    private var previewWorkItem: DispatchWorkItem?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
-        windupVolume = Self.clamp(defaults.object(forKey: TBPreferences.windupVolume) as? Double ?? 1)
-        dingVolume = Self.clamp(defaults.object(forKey: TBPreferences.dingVolume) as? Double ?? 1)
-        tickingVolume = Self.clamp(defaults.object(forKey: TBPreferences.tickingVolume) as? Double ?? 1)
+        let storedWindupVolume = Self.clamp(
+            defaults.object(forKey: TBPreferences.windupVolume) as? Double ?? 1
+        )
+        let storedDingVolume = Self.clamp(
+            defaults.object(forKey: TBPreferences.dingVolume) as? Double ?? 1
+        )
+        let legacyTickingVolume = defaults.object(forKey: TBPreferences.tickingVolume) as? Double
+        let storedBackgroundVolume = Self.clamp(
+            defaults.object(forKey: TBPreferences.backgroundVolume) as? Double
+                ?? legacyTickingVolume
+                ?? 1
+        )
+
+        windupVolume = storedWindupVolume
+        dingVolume = storedDingVolume
+        backgroundVolume = storedBackgroundVolume
+
+        isWindupEnabled = (defaults.object(forKey: TBPreferences.windupEnabled) as? Bool)
+            ?? (storedWindupVolume > 0)
+        isDingEnabled = (defaults.object(forKey: TBPreferences.dingEnabled) as? Bool)
+            ?? (storedDingVolume > 0)
+        isBackgroundSoundEnabled = (defaults.object(forKey: TBPreferences.backgroundSoundEnabled) as? Bool)
+            ?? (storedBackgroundVolume > 0)
+        backgroundSound = TBBackgroundSound(
+            rawValue: defaults.string(forKey: TBPreferences.backgroundSoundName) ?? ""
+        ) ?? .ticking
 
         windupSound = Self.makePlayer(named: "windup")
         dingSound = Self.makePlayer(named: "ding")
-        tickingSound = Self.makePlayer(named: "ticking")
 
-        tickingSound?.numberOfLoops = -1
         windupSound?.prepareToPlay()
         dingSound?.prepareToPlay()
-        tickingSound?.prepareToPlay()
-
-        applyVolumes()
+        applyVolume(windupSound, windupVolume)
+        applyVolume(dingSound, dingVolume)
     }
 
     deinit {
-        tickingPreviewWorkItem?.cancel()
+        previewWorkItem?.cancel()
     }
 
     // MARK: - Playback
 
     func playWindup() {
-        guard windupVolume > 0 else {
+        guard isWindupEnabled, windupVolume > 0 else {
             return
         }
         windupSound?.stop()
@@ -88,7 +188,7 @@ final class TBPlayer: ObservableObject {
     }
 
     func playDing() {
-        guard dingVolume > 0 else {
+        guard isDingEnabled, dingVolume > 0 else {
             return
         }
         dingSound?.stop()
@@ -96,37 +196,30 @@ final class TBPlayer: ObservableObject {
         dingSound?.play()
     }
 
-    func startTicking() {
-        tickingPreviewWorkItem?.cancel()
-        tickingPreviewWorkItem = nil
-        isPreviewingTicking = false
-        guard let tickingSound else {
-            isTicking = false
+    func startBackgroundSound() {
+        cancelBackgroundPreview()
+        isBackgroundPlaying = true
+        guard isBackgroundSoundEnabled, backgroundVolume > 0,
+              let player = loadBackgroundPlayer()
+        else {
             return
         }
-        isTicking = true
-        guard tickingVolume > 0 else {
-            return
-        }
-        tickingSound.currentTime = 0
-        tickingSound.play()
+        player.stop()
+        player.currentTime = 0
+        player.play()
     }
 
-    func stopTicking() {
-        tickingPreviewWorkItem?.cancel()
-        tickingPreviewWorkItem = nil
-        isPreviewingTicking = false
-        isTicking = false
-        tickingSound?.stop()
-        tickingSound?.currentTime = 0
+    func stopBackgroundSound() {
+        cancelBackgroundPreview()
+        isBackgroundPlaying = false
+        backgroundPlayer?.stop()
+        backgroundPlayer?.currentTime = 0
     }
 
     func stopAll() {
-        tickingPreviewWorkItem?.cancel()
-        tickingPreviewWorkItem = nil
-        isPreviewingTicking = false
-        isTicking = false
-        [windupSound, dingSound, tickingSound].forEach {
+        cancelBackgroundPreview()
+        isBackgroundPlaying = false
+        [windupSound, dingSound, backgroundPlayer].forEach {
             $0?.stop()
             $0?.currentTime = 0
         }
@@ -138,46 +231,107 @@ final class TBPlayer: ObservableObject {
             playWindup()
         case .ding:
             playDing()
-        case .ticking:
-            toggleTickingPreview()
+        case .background:
+            toggleBackgroundPreview()
         }
     }
 
-    private func toggleTickingPreview() {
-        if isPreviewingTicking {
-            stopTicking()
+    // MARK: - Background preview
+
+    private func toggleBackgroundPreview() {
+        if isPreviewingBackground {
+            cancelBackgroundPreview()
+            backgroundPlayer?.stop()
+            backgroundPlayer?.currentTime = 0
             return
         }
 
-        // Never let a short preview cancel the ticking of an active focus
+        // Never let a short preview interrupt the ambience of an active focus
         // interval.
-        guard !isTicking else {
+        guard !isBackgroundPlaying else {
             return
         }
 
-        tickingPreviewWorkItem?.cancel()
-        guard tickingVolume > 0, let tickingSound else {
+        guard isBackgroundSoundEnabled, backgroundVolume > 0 else {
             return
         }
-        tickingSound.stop()
-        tickingSound.currentTime = 0
-        tickingSound.play()
-        isPreviewingTicking = true
+        resumeBackgroundPreview()
+    }
+
+    private func resumeBackgroundPreview() {
+        previewWorkItem?.cancel()
+        guard isBackgroundSoundEnabled, backgroundVolume > 0,
+              let player = loadBackgroundPlayer()
+        else {
+            isPreviewingBackground = false
+            return
+        }
+
+        player.stop()
+        player.currentTime = 0
+        player.play()
+        isPreviewingBackground = true
 
         let workItem = DispatchWorkItem { [weak self] in
-            self?.stopTicking()
+            guard let self, self.isPreviewingBackground else {
+                return
+            }
+            self.isPreviewingBackground = false
+            self.previewWorkItem = nil
+            if !self.isBackgroundPlaying {
+                self.backgroundPlayer?.stop()
+                self.backgroundPlayer?.currentTime = 0
+            }
         }
-        tickingPreviewWorkItem = workItem
+        previewWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: workItem)
     }
 
-    // MARK: - Volume
-
-    private func applyVolumes() {
-        applyVolume(windupSound, windupVolume)
-        applyVolume(dingSound, dingVolume)
-        applyVolume(tickingSound, tickingVolume)
+    private func cancelBackgroundPreview() {
+        previewWorkItem?.cancel()
+        previewWorkItem = nil
+        if isPreviewingBackground {
+            isPreviewingBackground = false
+        }
     }
+
+    // MARK: - Background playback helpers
+
+    private func resumeBackgroundIfNeeded() {
+        guard isBackgroundPlaying,
+              isBackgroundSoundEnabled,
+              backgroundVolume > 0,
+              !isPreviewingBackground,
+              let player = loadBackgroundPlayer()
+        else {
+            return
+        }
+        if !player.isPlaying {
+            player.play()
+        }
+    }
+
+    private func loadBackgroundPlayer() -> AVAudioPlayer? {
+        if loadedBackgroundSound == backgroundSound, let backgroundPlayer {
+            return backgroundPlayer
+        }
+
+        backgroundPlayer?.stop()
+        backgroundPlayer = nil
+        loadedBackgroundSound = nil
+
+        guard let player = Self.makePlayer(named: backgroundSound.assetName) else {
+            return nil
+        }
+        player.numberOfLoops = -1
+        player.setVolume(Float(Self.clamp(backgroundVolume)), fadeDuration: 0)
+        player.prepareToPlay()
+        backgroundPlayer = player
+        loadedBackgroundSound = backgroundSound
+        return player
+    }
+
+    // MARK: - Volume
 
     private func applyVolume(_ player: AVAudioPlayer?, _ volume: Double) {
         player?.setVolume(Float(Self.clamp(volume)), fadeDuration: 0)

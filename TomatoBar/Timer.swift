@@ -17,6 +17,12 @@ enum TBPreferences {
     static let windupVolume = "windupVolume"
     static let dingVolume = "dingVolume"
     static let tickingVolume = "tickingVolume"
+
+    static let windupEnabled = "windupEnabled"
+    static let dingEnabled = "dingEnabled"
+    static let backgroundSoundEnabled = "backgroundSoundEnabled"
+    static let backgroundSoundName = "backgroundSoundName"
+    static let backgroundVolume = "backgroundVolume"
 }
 
 final class TBTimer: NSObject, ObservableObject {
@@ -326,7 +332,7 @@ final class TBTimer: NSObject, ObservableObject {
         phase = .work
         TBStatusItem.shared?.setIcon(name: .work)
         player.playWindup()
-        player.startTicking()
+        player.startBackgroundSound()
         startTimer(seconds: max(workIntervalLength, 1) * 60)
     }
 
@@ -336,7 +342,7 @@ final class TBTimer: NSObject, ObservableObject {
     }
 
     private func onWorkEnd() {
-        player.stopTicking()
+        player.stopBackgroundSound()
     }
 
     private func onRestStart() {
@@ -373,7 +379,7 @@ final class TBTimer: NSObject, ObservableObject {
     private func onIdleStart() {
         phase = .idle
         stopTimer()
-        player.stopTicking()
+        player.stopBackgroundSound()
         completedWorkIntervals = 0
         isLongRest = false
         TBStatusItem.shared?.setIcon(name: .idle)

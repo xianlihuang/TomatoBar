@@ -4,13 +4,13 @@
  
 <h1 align="center">TomatoBar</h1>
 <p align="center">
-<img src="https://img.shields.io/github/actions/workflow/status/ivoronin/TomatoBar/main.yml?branch=main"/> <img src="https://img.shields.io/github/downloads/ivoronin/TomatoBar/total"/> <img src="https://img.shields.io/github/v/release/ivoronin/TomatoBar?display_name=tag"/> <img src="https://img.shields.io/homebrew/cask/v/tomatobar"/>
+<img src="https://img.shields.io/github/actions/workflow/status/xianlihuang/TomatoBar/main.yml?branch=main"/> <img src="https://img.shields.io/github/downloads/xianlihuang/TomatoBar/total"/> <img src="https://img.shields.io/github/v/release/xianlihuang/TomatoBar?display_name=tag"/>
 </p>
 
 <p align="center">
-  <img src="screenshot.png" alt="TomatoBar running on macOS 27" width="320"/>
+  <img src="screenshot.png" alt="TomatoBar running on macOS 27" width="300"/>
   <br/>
-  <sub>TomatoBar on macOS 27 — Liquid Glass, live progress dial, and session markers.</sub>
+  <sub>TomatoBar on macOS 27 — Liquid Glass, live progress dial, and editable timers.</sub>
 </p>
 
 ## Overview
@@ -28,28 +28,24 @@ intervals.
 - Apple silicon Mac
 
 ## Features
-- Configurable focus, short break, and long break intervals
+- Configurable focus, short break, and long break durations — click a number to type it, use the circular −/+ buttons, or scroll slowly in ±1 steps
 - Focus sets with a long break after the final interval
 - Animated Liquid Glass progress dial and session markers
 - Countdown in the menu bar (optional)
 - Global start/stop shortcut
 - Actionable notifications with a **Skip break** action
-- Windup, ding, and ticking sounds with independent volume controls and previews
+- Independent switches, volume controls, and previews for the focus start sound, focus end sound, and focus ambience
+- Built-in focus ambience: ticking, rain, waves, and wind (seamless 16-second loops)
 - Launch at login
 - Sandboxed, with no network access
 - JSON event log for productivity analysis
 - `tomatobar://` URL scheme for automation
 
 ## Install
-Download the latest release <a href="https://github.com/ivoronin/TomatoBar/releases/latest/">here</a> or install using Homebrew:
-```
-brew install --cask tomatobar
-```
+Download the latest release <a href="https://github.com/xianlihuang/TomatoBar/releases/latest/">here</a>.
 
-If the app doesn't start, install using the `--no-quarantine` flag:
-```
-brew install --cask --no-quarantine tomatobar
-```
+Builds are ad-hoc signed and not notarized. If macOS blocks the first launch, right-click
+`TomatoBar.app` and choose **Open**.
 
 ## Integration with other tools
 ### Event log
@@ -78,6 +74,10 @@ open tomatobar://hide
 Open `TomatoBar.xcodeproj` in Xcode 27, select the TomatoBar scheme, and run. The app is a
 menu bar app (`LSUIElement`), so it does not appear in the Dock.
 
+The app icon source is rendered by `swift Icons/render_icon.swift Icons/TomatoBarLiquidGlass.png`;
+`Icons/convert.sh appicon` regenerates the icon set. The built-in rain, waves, and wind loops are
+generated deterministically by `swift Tools/generate_ambience.swift TomatoBar/Assets.xcassets`.
+
 ## Builds and releases
 GitHub Actions builds every push on the `xcode-27` runner and uploads a temporary build
 artifact. Ordinary branch pushes do **not** create a release. A release is published only
@@ -93,4 +93,5 @@ Touch bar integration is available in TomatoBar versions prior to 3.0. Versions 
 support older macOS releases.
 
 ## Licenses
- - Timer sounds are licensed from buddhabeats
+ - Windup, ding, and ticking sounds are licensed from buddhabeats
+ - Rain, waves, and wind ambience loops are synthesized in-house by `Tools/generate_ambience.swift`

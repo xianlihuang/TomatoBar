@@ -43,6 +43,46 @@ private func L(_ key: String) -> String {
     NSLocalizedString(key, comment: "")
 }
 
+enum TBAbout {
+    static let projectURL = URL(string: "https://github.com/xianlihuang/TomatoBar")!
+
+    static func credits() -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = 2
+
+        let credits = NSMutableAttributedString()
+        func append(_ text: String, size: CGFloat, color: NSColor, link: URL? = nil) {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: size),
+                .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ]
+            if let link {
+                attributes[.link] = link
+            }
+            credits.append(NSAttributedString(string: text + "\n", attributes: attributes))
+        }
+
+        append(L("About.description"), size: 11, color: .secondaryLabelColor)
+        append("", size: 5, color: .secondaryLabelColor)
+        append(L("About.project"), size: 10, color: .secondaryLabelColor)
+        append(projectURL.absoluteString, size: 11, color: .linkColor, link: projectURL)
+        append("\(L("About.basedOn")) · \(L("About.license"))", size: 10, color: .tertiaryLabelColor)
+        if credits.string.hasSuffix("\n") {
+            credits.deleteCharacters(in: NSRange(location: credits.length - 1, length: 1))
+        }
+        return credits
+    }
+
+    static func present() {
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .credits: credits(),
+        ])
+    }
+}
+
 // MARK: - Tabs
 
 private enum PopoverTab: String, CaseIterable, Identifiable, Equatable {
@@ -447,8 +487,7 @@ struct TBPopoverView: View {
     }
 
     private func showAbout() {
-        NSApp.activate()
-        NSApp.orderFrontStandardAboutPanel(nil)
+        TBAbout.present()
     }
 
     private func quit() {
@@ -470,33 +509,37 @@ private struct IntervalsView: View {
             IntervalRow(
                 symbol: "brain.head.profile",
                 title: L("IntervalsView.workIntervalLength.label"),
+                help: L("IntervalsView.workIntervalLength.help"),
                 value: $timer.workIntervalLength,
                 range: TBTimer.workIntervalRange,
-                suffix: L("IntervalsView.min")
+                unit: L("IntervalsView.min")
             )
             RowDivider()
             IntervalRow(
                 symbol: "cup.and.saucer.fill",
                 title: L("IntervalsView.shortRestIntervalLength.label"),
+                help: L("IntervalsView.shortRestIntervalLength.help"),
                 value: $timer.shortRestIntervalLength,
                 range: TBTimer.shortRestIntervalRange,
-                suffix: L("IntervalsView.min")
+                unit: L("IntervalsView.min")
             )
             RowDivider()
             IntervalRow(
                 symbol: "moon.stars.fill",
                 title: L("IntervalsView.longRestIntervalLength.label"),
+                help: L("IntervalsView.longRestIntervalLength.help"),
                 value: $timer.longRestIntervalLength,
                 range: TBTimer.longRestIntervalRange,
-                suffix: L("IntervalsView.min")
+                unit: L("IntervalsView.min")
             )
             RowDivider()
             IntervalRow(
                 symbol: "square.stack.3d.up.fill",
                 title: L("IntervalsView.workIntervalsInSet.label"),
+                help: L("IntervalsView.workIntervalsInSet.help"),
                 value: $timer.workIntervalsInSet,
                 range: TBTimer.workIntervalsInSetRange,
-                suffix: nil
+                unit: nil
             )
         }
         .tbContentCard()
@@ -506,19 +549,16 @@ private struct IntervalsView: View {
 private struct IntervalRow: View {
     let symbol: String
     let title: String
+    let help: String
     @Binding var value: Int
     let range: ClosedRange<Int>
-    let suffix: String?
+    let unit: String?
 
-    private var valueText: String {
-        guard let suffix else {
-            return "\(value)"
-        }
-        return String.localizedStringWithFormat(suffix, value)
-    }
+    @State private var text = ""
+    @FocusState private var isEditing: Bool
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(TBPalette.focus)
@@ -527,20 +567,241 @@ private struct IntervalRow: View {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.9)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
-            Text(valueText)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
+            HStack(spacing: 4) {
+                StepButton(
+                    symbol: "minus",
+                    label: L("IntervalsView.decrease.label"),
+                    isDisabled: value <= range.lowerBound
+                ) {
+                    adjust(by: -1)
+                }
+
+                TextField("", text: $text)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .multilineTextAlignment(.center)
+                    .textFieldStyle(.plain)
+                    .focused($isEditing)
+                    .frame(width: 30, height: 22)
+                    .background {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isEditing ? TBPalette.focus.opacity(0.12) : Color.primary.opacity(0.055))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(
+                                TBPalette.focus.opacity(isEditing ? 0.7 : 0),
+                                lineWidth: 1
+                            )
+                    }
+                    .onSubmit {
+                        commit()
+                        isEditing = false
+                    }
+                    .onChange(of: text) { _, newValue in
+                        let filtered = String(newValue.filter(\.isNumber).prefix(2))
+                        if filtered != newValue {
+                            text = filtered
+                        }
+                    }
+                    .onChange(of: isEditing) { _, editing in
+                        if editing {
+                            DispatchQueue.main.async {
+                                NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                            }
+                        } else {
+                            commit()
+                        }
+                    }
+                    .onChange(of: value) { _, newValue in
+                        if !isEditing {
+                            text = "\(newValue)"
+                        }
+                    }
+                    .help(L("IntervalsView.value.hint"))
+                    .accessibilityLabel(Text(title))
+                    .accessibilityValue(Text("\(value) \(unit ?? "")"))
+
+                StepButton(
+                    symbol: "plus",
+                    label: L("IntervalsView.increase.label"),
+                    isDisabled: value >= range.upperBound
+                ) {
+                    adjust(by: 1)
+                }
+            }
+            .accessibilityElement(children: .contain)
+
+            Text(unit ?? "")
+                .font(.system(size: 10.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
-
-            Stepper("", value: $value, in: range)
-                .labelsHidden()
-                .controlSize(.small)
-                .accessibilityLabel(Text(title))
+                .lineLimit(1)
+                .frame(width: 26, alignment: .leading)
         }
         .frame(height: 38)
+        .background(ScrollWheelCatcher { delta in
+            adjust(by: delta)
+        })
+        .help(help)
+        .onAppear {
+            text = "\(value)"
+        }
+    }
+
+    private func commit() {
+        if let entered = Int(text) {
+            value = min(max(entered, range.lowerBound), range.upperBound)
+        }
+        text = "\(value)"
+    }
+
+    private func adjust(by delta: Int) {
+        let newValue = min(max(value + delta, range.lowerBound), range.upperBound)
+        if newValue != value {
+            value = newValue
+        }
+        text = "\(value)"
+    }
+}
+
+/// Circular outline keeps the +/- affordances consistent with the round dial
+/// and the round preview buttons, and stays crisp at small sizes.
+private struct StepButton: View {
+    let symbol: String
+    let label: String
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(isHovering && !isDisabled ? TBPalette.focus : Color.primary.opacity(0.72))
+                .frame(width: 20, height: 20)
+                .contentShape(Circle())
+                .background {
+                    Circle()
+                        .fill(
+                            isHovering && !isDisabled
+                                ? TBPalette.focus.opacity(0.16)
+                                : Color.primary.opacity(0.065)
+                        )
+                }
+                .overlay {
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.35 : 1)
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .help(label)
+        .accessibilityLabel(Text(label))
+    }
+}
+
+/// Converts scroll-wheel input over the stepper into small, predictable ±1
+/// steps. One notched wheel click is one step; a trackpad needs to travel
+/// `preciseThreshold` points per step, momentum is ignored and steps are
+/// rate-limited so values never race.
+private struct ScrollWheelCatcher: NSViewRepresentable {
+    let onStep: (Int) -> Void
+
+    func makeNSView(context _: Context) -> ScrollWheelView {
+        let view = ScrollWheelView()
+        view.onStep = onStep
+        return view
+    }
+
+    func updateNSView(_ nsView: ScrollWheelView, context _: Context) {
+        nsView.onStep = onStep
+    }
+
+    static func dismantleNSView(_ nsView: ScrollWheelView, coordinator _: ()) {
+        nsView.stopMonitoring()
+    }
+}
+
+private final class ScrollWheelView: NSView {
+    var onStep: ((Int) -> Void)?
+
+    private var monitor: Any?
+    private var accumulatedDelta: CGFloat = 0
+    private var lastStepTime: TimeInterval = 0
+    private let preciseThreshold: CGFloat = 16
+    private let preciseCooldown: TimeInterval = 0.09
+    private let wheelCooldown: TimeInterval = 0.03
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopMonitoring()
+        guard window != nil else {
+            return
+        }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else {
+                return event
+            }
+            let location = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(location) else {
+                return event
+            }
+            self.handle(event)
+            return nil
+        }
+    }
+
+    func stopMonitoring() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func handle(_ event: NSEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if event.hasPreciseScrollingDeltas {
+            // Ignore momentum after the fingers leave the trackpad, and reset
+            // the accumulator at gesture boundaries.
+            if event.momentumPhase != [] || event.phase == .ended || event.phase == .cancelled {
+                accumulatedDelta = 0
+                return
+            }
+
+            accumulatedDelta += event.scrollingDeltaY
+            guard abs(accumulatedDelta) >= preciseThreshold else {
+                return
+            }
+            accumulatedDelta = 0
+            guard now - lastStepTime >= preciseCooldown else {
+                return
+            }
+            lastStepTime = now
+            onStep?(event.scrollingDeltaY > 0 ? 1 : -1)
+        } else {
+            // A classic notched wheel sends one event per notch.
+            guard event.scrollingDeltaY != 0, now - lastStepTime >= wheelCooldown else {
+                return
+            }
+            lastStepTime = now
+            onStep?(event.scrollingDeltaY > 0 ? 1 : -1)
+        }
     }
 }
 
@@ -571,12 +832,14 @@ private struct SettingsView: View {
                 .accessibilityLabel(Text(L("SettingsView.shortcut.label")))
             }
             .frame(height: 38)
+            .help(L("SettingsView.shortcut.help"))
 
             RowDivider()
 
             ToggleRow(
                 symbol: "moon.zzz.fill",
                 title: L("SettingsView.stopAfterBreak.label"),
+                help: L("SettingsView.stopAfterBreak.help"),
                 isOn: $timer.stopAfterBreak
             )
 
@@ -585,6 +848,7 @@ private struct SettingsView: View {
             ToggleRow(
                 symbol: "textformat.123",
                 title: L("SettingsView.showTimerInMenuBar.label"),
+                help: L("SettingsView.showTimerInMenuBar.help"),
                 isOn: $timer.showTimerInMenuBar
             )
 
@@ -593,6 +857,7 @@ private struct SettingsView: View {
             ToggleRow(
                 symbol: "power",
                 title: L("SettingsView.launchAtLogin.label"),
+                help: L("SettingsView.launchAtLogin.help"),
                 isOn: $launchAtLogin.isEnabled
             )
         }
@@ -603,6 +868,7 @@ private struct SettingsView: View {
 private struct ToggleRow: View {
     let symbol: String
     let title: String
+    let help: String
     @Binding var isOn: Bool
 
     var body: some View {
@@ -616,6 +882,7 @@ private struct ToggleRow: View {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.9)
 
                 Spacer(minLength: 8)
             }
@@ -623,100 +890,228 @@ private struct ToggleRow: View {
         .toggleStyle(.switch)
         .tint(TBPalette.focus)
         .frame(height: 38)
+        .help(help)
     }
 }
 
 // MARK: - Sounds
+
+private extension TBBackgroundSound {
+    var title: String {
+        switch self {
+        case .ticking:
+            return L("SoundsView.backgroundSound.ticking")
+        case .rain:
+            return L("SoundsView.backgroundSound.rain")
+        case .waves:
+            return L("SoundsView.backgroundSound.waves")
+        case .wind:
+            return L("SoundsView.backgroundSound.wind")
+        }
+    }
+}
 
 private struct SoundsView: View {
     @ObservedObject var player: TBPlayer
 
     var body: some View {
         VStack(spacing: 0) {
-            SoundRow(
+            SoundControlRow(
                 symbol: "wind",
-                title: L("SoundsView.isWindupEnabled.label"),
+                title: L("SoundsView.startSound.label"),
+                help: L("SoundsView.startSound.help"),
+                isOn: $player.isWindupEnabled,
                 volume: $player.windupVolume,
-                isPreviewing: false
+                isPreviewing: false,
+                isPreviewDisabled: !player.isWindupEnabled || player.windupVolume <= 0
             ) {
                 player.preview(.windup)
             }
 
             RowDivider()
 
-            SoundRow(
+            SoundControlRow(
                 symbol: "bell.fill",
-                title: L("SoundsView.isDingEnabled.label"),
+                title: L("SoundsView.endSound.label"),
+                help: L("SoundsView.endSound.help"),
+                isOn: $player.isDingEnabled,
                 volume: $player.dingVolume,
-                isPreviewing: false
+                isPreviewing: false,
+                isPreviewDisabled: !player.isDingEnabled || player.dingVolume <= 0
             ) {
                 player.preview(.ding)
             }
 
             RowDivider()
 
-            SoundRow(
-                symbol: "metronome.fill",
-                title: L("SoundsView.isTickingEnabled.label"),
-                volume: $player.tickingVolume,
-                isPreviewing: player.isPreviewingTicking,
-                isPreviewDisabled: player.isTicking
-            ) {
-                player.preview(.ticking)
-            }
+            BackgroundSoundControl(player: player)
         }
         .tbContentCard()
     }
 }
 
-private struct SoundRow: View {
+private struct SoundControlRow: View {
     let symbol: String
     let title: String
+    let help: String
+    @Binding var isOn: Bool
     @Binding var volume: Double
     let isPreviewing: Bool
-    var isPreviewDisabled = false
+    let isPreviewDisabled: Bool
     let preview: () -> Void
 
+    private var volumeText: String {
+        "\(Int((volume * 100).rounded()))%"
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(TBPalette.focus)
-                .frame(width: 17)
+        VStack(spacing: 3) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(TBPalette.focus)
+                    .frame(width: 17)
 
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            Button(action: preview) {
-                Image(systemName: isPreviewing ? "stop.fill" : "play.fill")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .frame(width: 18, height: 18)
-                    .background {
-                        Circle()
-                            .fill(Color.primary.opacity(0.06))
-                    }
+                PreviewButton(isPreviewing: isPreviewing, action: preview)
+                    .disabled(isPreviewDisabled)
+                    .opacity(isPreviewDisabled ? 0.4 : 1)
+
+                Toggle("", isOn: $isOn)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(TBPalette.focus)
+                    .accessibilityLabel(Text(title))
             }
-            .buttonStyle(.plain)
-            .disabled(isPreviewDisabled)
-            .opacity(isPreviewDisabled ? 0.4 : 1)
-            .accessibilityLabel(Text(L("TBPopoverView.preview.label")))
 
-            Slider(value: $volume, in: 0 ... 2)
-                .controlSize(.mini)
-                .frame(width: 68)
-                .tint(TBPalette.focus)
-                .accessibilityLabel(Text(title))
+            HStack(spacing: 8) {
+                Color.clear
+                    .frame(width: 25, height: 1)
 
-            Text("\(Int((volume * 100).rounded()))%")
-                .font(.system(size: 9, weight: .medium, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
-                .frame(width: 32, alignment: .trailing)
+                Slider(value: $volume, in: 0 ... 2)
+                    .controlSize(.mini)
+                    .tint(TBPalette.focus)
+                    .disabled(!isOn)
+                    .opacity(isOn ? 1 : 0.38)
+                    .accessibilityLabel(Text(title))
+
+                Text(volumeText)
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 30, alignment: .trailing)
+                    .opacity(isOn ? 1 : 0.5)
+            }
         }
-        .frame(height: 44)
+        .padding(.vertical, 5)
+        .help(help)
+    }
+}
+
+private struct BackgroundSoundControl: View {
+    @ObservedObject var player: TBPlayer
+
+    private var isPreviewDisabled: Bool {
+        player.isBackgroundPlaying
+            || !player.isBackgroundSoundEnabled
+            || player.backgroundVolume <= 0
+    }
+
+    private var volumeText: String {
+        "\(Int((player.backgroundVolume * 100).rounded()))%"
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(TBPalette.focus)
+                    .frame(width: 17)
+
+                Text(L("SoundsView.backgroundSound.label"))
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+
+                Spacer(minLength: 4)
+
+                PreviewButton(isPreviewing: player.isPreviewingBackground) {
+                    player.preview(.background)
+                }
+                .disabled(isPreviewDisabled)
+                .opacity(isPreviewDisabled ? 0.4 : 1)
+
+                Toggle("", isOn: $player.isBackgroundSoundEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(TBPalette.focus)
+                    .accessibilityLabel(Text(L("SoundsView.backgroundSound.label")))
+            }
+
+            HStack(spacing: 8) {
+                Color.clear
+                    .frame(width: 25, height: 1)
+
+                Picker("", selection: $player.backgroundSound) {
+                    ForEach(TBBackgroundSound.allCases) { sound in
+                        Text(sound.title).tag(sound)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .accessibilityLabel(Text(L("SoundsView.backgroundSound.label")))
+            }
+
+            HStack(spacing: 8) {
+                Color.clear
+                    .frame(width: 25, height: 1)
+
+                Slider(value: $player.backgroundVolume, in: 0 ... 2)
+                    .controlSize(.mini)
+                    .tint(TBPalette.focus)
+                    .disabled(!player.isBackgroundSoundEnabled)
+                    .opacity(player.isBackgroundSoundEnabled ? 1 : 0.38)
+                    .accessibilityLabel(Text(L("SoundsView.backgroundSound.label")))
+
+                Text(volumeText)
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 30, alignment: .trailing)
+                    .opacity(player.isBackgroundSoundEnabled ? 1 : 0.5)
+            }
+        }
+        .padding(.vertical, 5)
+        .help(L("SoundsView.backgroundSound.help"))
+    }
+}
+
+private struct PreviewButton: View {
+    let isPreviewing: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isPreviewing ? "stop.fill" : "play.fill")
+                .font(.system(size: 8.5, weight: .bold))
+                .frame(width: 18, height: 18)
+                .background {
+                    Circle()
+                        .fill(Color.primary.opacity(0.06))
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(L("TBPopoverView.preview.label")))
     }
 }
 

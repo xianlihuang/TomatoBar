@@ -158,7 +158,14 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         timer?.refreshTimeLeft()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate()
-        popover.contentViewController?.view.window?.makeKey()
+        let window = popover.contentViewController?.view.window
+        window?.makeKey()
+        // Do not let the first editable duration field grab focus (and show
+        // its edit state) just because the popover opened.
+        window?.makeFirstResponder(nil)
+        DispatchQueue.main.async {
+            window?.makeFirstResponder(nil)
+        }
     }
 
     func closePopover(_ sender: AnyObject?) {
