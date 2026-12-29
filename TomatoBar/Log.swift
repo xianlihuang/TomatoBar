@@ -25,6 +25,21 @@ final class TBLogEventTransition: TBLogEvent {
     }
 }
 
+final class TBLogEventWorkSession: TBLogEvent {
+    let type = "worksession"
+    let timestamp = Date()
+
+    private let duration: Int
+    private let completed: Bool
+    private let goal: String?
+
+    init(duration: Int, completed: Bool, goal: String?) {
+        self.duration = max(duration, 0)
+        self.completed = completed
+        self.goal = goal
+    }
+}
+
 private let logFileName = "TomatoBar.log"
 private let lineEnd = Data([0x0A])
 private let maximumLogSize: UInt64 = 5 * 1024 * 1024
@@ -99,7 +114,10 @@ final class TBLogger {
             let jsonData = try encoder.encode(event)
             try logHandle.seekToEnd()
             try logHandle.write(contentsOf: jsonData + lineEnd)
-            try logHandle.synchronize()
+            // No fsync here: events are written on state transitions (often on
+            // the main thread), and forcing a disk flush stalls the UI for no
+            // benefit — the kernel page cache is immediately visible to the
+            // stats reader, and a lost last line after a power cut is harmless.
         } catch {
             print("cannot write to log file: \(error)")
         }

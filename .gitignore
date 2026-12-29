@@ -1,3 +1,7 @@
 xcuserdata
 .DS_Store
 .build/
+
+# Local agent/workspace data (not part of the app)
+.workbuddy/
+dsh-agent-session-sync/

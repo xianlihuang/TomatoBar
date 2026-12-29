@@ -86,11 +86,15 @@ jobs:
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md > "$NOTES"
+
+          # Resolve the previous release tag so release notes only cover the
+          # delta between the previous release and this build.
+          PREV_TAG="$(git tag --list 'v*' --sort=-version:refname --merged HEAD | grep -vx "${RELEASE_TAG}" | head -n 1 || true)"
+
           if [[ ! -s "$NOTES" ]]; then
             {
-              echo "## 本版本更新"
+              echo "## ${VERSION}"
               echo
-              PREV_TAG="$(git tag --sort=-version:refname --merged HEAD 'v*' | grep -v "^${GITHUB_REF_NAME}$" | head -n 1 || true)"
               if [[ -n "$PREV_TAG" ]]; then
                 git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD"
               else
@@ -103,8 +107,16 @@ jobs:
           {
             echo "Automated build of \`${GITHUB_SHA}\` from \`${GITHUB_REF_NAME}\`."
             echo
+            if [[ -n "$PREV_TAG" ]]; then
+              echo "本版本相对上一版本 \`${PREV_TAG}\` 的改动："
+              echo
+            fi
             cat "$NOTES"
             echo
+            if [[ -n "$PREV_TAG" && "$RELEASE_TAG" != "$PREV_TAG" ]]; then
+              echo "**完整差异**：[${PREV_TAG}...${RELEASE_TAG}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${RELEASE_TAG})"
+              echo
+            fi
             echo "## 安装说明"
             echo
             echo "- 需要 macOS 27 或更高版本（Apple silicon）。"

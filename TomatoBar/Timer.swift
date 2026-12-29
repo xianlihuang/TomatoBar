@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import KeyboardShortcuts
 import SwiftState
@@ -13,6 +14,7 @@ enum TBPreferences {
     static let longRestIntervalLength = "longRestIntervalLength"
     static let workIntervalsInSet = "workIntervalsInSet"
     static let overrunTimeLimit = "overrunTimeLimit"
+    static let sessionGoal = "sessionGoal"
 
     static let windupVolume = "windupVolume"
     static let dingVolume = "dingVolume"
@@ -25,11 +27,54 @@ enum TBPreferences {
     static let backgroundVolume = "backgroundVolume"
 }
 
+enum TBTimerPreset: String, CaseIterable, Identifiable {
+    case classic, deep, sprint, custom
+
+    var id: String { rawValue }
+
+    var values: (work: Int, shortRest: Int, longRest: Int, set: Int)? {
+        switch self {
+        case .classic:
+            return (25, 5, 15, 4)
+        case .deep:
+            return (50, 10, 25, 4)
+        case .sprint:
+            return (45, 15, 30, 3)
+        case .custom:
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .classic:
+            return "25/5"
+        case .deep:
+            return "50/10"
+        case .sprint:
+            return "45/15"
+        case .custom:
+            return L("Timer.preset.custom")
+        }
+    }
+}
+
+/// High-frequency countdown state, deliberately kept apart from `TBTimer` so
+/// only the views that render the clock subscribe to once-per-second updates.
+final class TBTimerClock: ObservableObject {
+    @Published var timeLeft: TimeInterval = 0
+}
+
 final class TBTimer: NSObject, ObservableObject {
     static let workIntervalRange = 1 ... 60
     static let shortRestIntervalRange = 1 ... 60
     static let longRestIntervalRange = 1 ... 60
     static let workIntervalsInSetRange = 1 ... 10
+    static let adjustStep: TimeInterval = 300
+    static let minimumRemaining: TimeInterval = 60
+    static let maximumRemaining: TimeInterval = 99 * 60 + 59
+
+    static weak var shared: TBTimer?
 
     // MARK: - Preferences
 
@@ -43,6 +88,7 @@ final class TBTimer: NSObject, ObservableObject {
         didSet {
             defaults.set(showTimerInMenuBar, forKey: TBPreferences.showTimerInMenuBar)
             updateMenuBarTitle()
+            rescheduleTimerSource()
         }
     }
 
@@ -70,18 +116,44 @@ final class TBTimer: NSObject, ObservableObject {
         }
     }
 
+    @Published var sessionGoal: String {
+        didSet {
+            defaults.set(sessionGoal, forKey: TBPreferences.sessionGoal)
+        }
+    }
+
     // MARK: - Published state
 
     @Published private(set) var phase: TBStateMachineStates = .idle
-    @Published private(set) var timeLeft: TimeInterval = 0
     @Published private(set) var totalDuration: TimeInterval = 0
+
+    /// The once-per-second countdown lives in its own observable object so a
+    /// tick only invalidates the dial, not the whole popover (tabs, shortcut
+    /// recorders, toggles, statistics).
+    let clock = TBTimerClock()
+    var timeLeft: TimeInterval {
+        get { clock.timeLeft }
+        set { clock.timeLeft = newValue }
+    }
+
     @Published private(set) var completedWorkIntervals = 0
     @Published private(set) var isLongRest = false
+    @Published private(set) var isPaused = false
 
     /// Set by the status item while the popover is visible. When the popover
     /// is closed, there is no reason to publish a timestamp every second: only
     /// the menu bar title needs the current value.
-    var isPopoverVisible = false
+    var isPopoverVisible = false {
+        didSet {
+            guard oldValue != isPopoverVisible else {
+                return
+            }
+            if isPopoverVisible {
+                refreshTimeLeft()
+            }
+            rescheduleTimerSource()
+        }
+    }
 
     // MARK: - Dependencies
 
@@ -98,6 +170,8 @@ final class TBTimer: NSObject, ObservableObject {
     private var timer: DispatchSourceTimer?
     private var wakeObserver: NSObjectProtocol?
     private var lastMenuBarTitle: String?
+    private var pausedRemaining: TimeInterval = 0
+    private var completedIntervalDuration: TimeInterval = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -120,28 +194,35 @@ final class TBTimer: NSObject, ObservableObject {
         )
         stopAfterBreak = defaults.object(forKey: TBPreferences.stopAfterBreak) as? Bool ?? false
         showTimerInMenuBar = defaults.object(forKey: TBPreferences.showTimerInMenuBar) as? Bool ?? true
+        sessionGoal = defaults.string(forKey: TBPreferences.sessionGoal) ?? ""
         let overrunLimit = defaults.object(forKey: TBPreferences.overrunTimeLimit) as? Double ?? -60
         overrunTimeLimit = min(overrunLimit, -1)
 
         player = TBPlayer(defaults: defaults)
 
         super.init()
+        Self.shared = self
 
         configureStateMachine()
 
         KeyboardShortcuts.onKeyUp(for: .startStopTimer) { [weak self] in
             self?.startStop()
         }
+        KeyboardShortcuts.onKeyUp(for: .pauseResumeTimer) { [weak self] in
+            self?.togglePause()
+        }
+        KeyboardShortcuts.onKeyUp(for: .skipRestTimer) { [weak self] in
+            self?.skipRest()
+        }
+        KeyboardShortcuts.onKeyUp(for: .extendTimer) { [weak self] in
+            self?.extendTime()
+        }
+        KeyboardShortcuts.onKeyUp(for: .shortenTimer) { [weak self] in
+            self?.shortenTime()
+        }
         notificationCenter.setActionHandler { [weak self] action in
             self?.handleNotificationAction(action)
         }
-
-        NSAppleEventManager.shared().setEventHandler(
-            self,
-            andSelector: #selector(handleGetURLEvent(_:withReplyEvent:)),
-            forEventClass: AEEventClass(kInternetEventClass),
-            andEventID: AEEventID(kAEGetURL)
-        )
 
         // `DispatchSourceTimer` does not fire while the Mac is asleep. Catch up
         // as soon as the machine wakes instead of waiting for the next tick.
@@ -167,6 +248,10 @@ final class TBTimer: NSObject, ObservableObject {
         phase != .idle
     }
 
+    var remainingTime: TimeInterval {
+        currentRemaining()
+    }
+
     var progress: Double {
         guard phase != .idle, totalDuration > 0 else {
             return 0
@@ -180,8 +265,7 @@ final class TBTimer: NSObject, ObservableObject {
         case .idle:
             seconds = workIntervalLength * 60
         case .work, .rest:
-            let remaining = finishTime.map { max($0.timeIntervalSinceNow, 0) } ?? max(timeLeft, 0)
-            seconds = Int(ceil(remaining))
+            seconds = Int(ceil(currentRemaining()))
         }
         return Self.format(seconds: seconds)
     }
@@ -198,6 +282,81 @@ final class TBTimer: NSObject, ObservableObject {
         }
     }
 
+    var selectedPreset: TBTimerPreset {
+        for preset in TBTimerPreset.allCases {
+            guard let values = preset.values else { continue }
+            if workIntervalLength == values.work,
+               shortRestIntervalLength == values.shortRest,
+               longRestIntervalLength == values.longRest,
+               workIntervalsInSet == values.set
+            {
+                return preset
+            }
+        }
+        return .custom
+    }
+
+    var statusSummary: String {
+        let title: String
+        if isPaused {
+            title = L("TBPopoverView.phase.paused")
+        } else {
+            switch phase {
+            case .idle:
+                title = L("TBPopoverView.phase.idle")
+            case .work:
+                title = L("TBPopoverView.phase.work")
+            case .rest:
+                title = isLongRest
+                    ? L("TBPopoverView.phase.longRest")
+                    : L("TBPopoverView.phase.shortRest")
+            }
+        }
+        return "\(title) · \(timeString)"
+    }
+
+    var statusJSON: String {
+        let phaseValue: String
+        switch phase {
+        case .idle:
+            phaseValue = "idle"
+        case .work:
+            phaseValue = "work"
+        case .rest:
+            phaseValue = "rest"
+        }
+        let remaining: Int
+        let total: Int
+        if phase == .idle {
+            remaining = workIntervalLength * 60
+            total = workIntervalLength * 60
+        } else {
+            remaining = Int(ceil(currentRemaining()))
+            total = Int(totalDuration.rounded())
+        }
+        let object: [String: Any] = [
+            "phase": phaseValue,
+            "paused": isPaused,
+            "running": isRunning,
+            "remaining": remaining,
+            "time": timeString,
+            "total": total,
+            "progress": phase == .idle ? 0 : (progress * 1000).rounded() / 1000,
+            "session": sessionNumber,
+            "sessionsInSet": workIntervalsInSet,
+            "completedInSet": completedWorkIntervals,
+            "longRest": isLongRest,
+            "preset": selectedPreset.rawValue,
+            "goal": sessionGoal,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let string = String(data: data, encoding: .utf8)
+        else {
+            return "{}"
+        }
+        return string
+    }
+
     // MARK: - Public actions
 
     func startStop() {
@@ -208,11 +367,110 @@ final class TBTimer: NSObject, ObservableObject {
         stateMachine <-! .skipRest
     }
 
+    func togglePause() {
+        guard phase != .idle else {
+            return
+        }
+        if isPaused {
+            resume()
+        } else {
+            pause()
+        }
+    }
+
+    func pause() {
+        guard phase != .idle, !isPaused else {
+            return
+        }
+        let remaining = max(currentRemaining(), 0)
+        isPaused = true
+        pausedRemaining = remaining
+        finishTime = nil
+        cancelTimerSource()
+        timeLeft = remaining
+        player.pauseBackgroundSound()
+        updateMenuBarTitle()
+    }
+
+    func resume() {
+        guard phase != .idle, isPaused else {
+            return
+        }
+        let remaining = max(pausedRemaining, 0)
+        isPaused = false
+        pausedRemaining = 0
+        finishTime = Date().addingTimeInterval(remaining)
+        timeLeft = remaining
+        startTimerSource()
+        player.resumeBackgroundSound()
+        updateMenuBarTitle()
+
+        if remaining <= 0 {
+            DispatchQueue.main.async { [weak self] in
+                self?.onTimerTick()
+            }
+        }
+    }
+
+    func extendTime() {
+        adjustTime(by: Self.adjustStep)
+    }
+
+    func shortenTime() {
+        adjustTime(by: -Self.adjustStep)
+    }
+
+    func adjustTime(by delta: TimeInterval) {
+        guard phase != .idle else {
+            return
+        }
+        let oldRemaining = max(currentRemaining(), 0)
+        let newRemaining = min(
+            max(oldRemaining + delta, Self.minimumRemaining),
+            Self.maximumRemaining
+        )
+        guard abs(newRemaining - oldRemaining) > 0.5 else {
+            return
+        }
+        let elapsed = max(totalDuration - oldRemaining, 0)
+        totalDuration = elapsed + newRemaining
+        if isPaused {
+            pausedRemaining = newRemaining
+        } else {
+            finishTime = Date().addingTimeInterval(newRemaining)
+            rescheduleTimerSource()
+        }
+        timeLeft = newRemaining
+        updateMenuBarTitle()
+    }
+
+    func selectPreset(_ preset: TBTimerPreset) {
+        guard let values = preset.values else {
+            return
+        }
+        workIntervalLength = values.work
+        shortRestIntervalLength = values.shortRest
+        longRestIntervalLength = values.longRest
+        workIntervalsInSet = values.set
+    }
+
+    func resetSettings() {
+        workIntervalLength = 25
+        shortRestIntervalLength = 5
+        longRestIntervalLength = 15
+        workIntervalsInSet = 4
+        stopAfterBreak = false
+        showTimerInMenuBar = true
+        sessionGoal = ""
+        player.resetSettings()
+        KeyboardShortcuts.resetAll()
+    }
+
     /// Bring the published countdown up to date when the popover becomes
     /// visible again. While it is closed, `timeLeft` is intentionally not
     /// updated on every tick.
     func refreshTimeLeft() {
-        guard phase != .idle, let finishTime else {
+        guard phase != .idle, !isPaused, let finishTime else {
             return
         }
         timeLeft = max(finishTime.timeIntervalSinceNow, 0)
@@ -226,11 +484,8 @@ final class TBTimer: NSObject, ObservableObject {
 
     // MARK: - URL scheme
 
-    @objc private func handleGetURLEvent(_ event: NSAppleEventDescriptor,
-                                         withReplyEvent _: NSAppleEventDescriptor)
-    {
-        guard let urlString = event.forKeyword(AEKeyword(keyDirectObject))?.stringValue,
-              let url = URL(string: urlString),
+    func handleURL(_ urlString: String) {
+        guard let url = URL(string: urlString),
               url.scheme?.caseInsensitiveCompare("tomatobar") == .orderedSame,
               let command = url.host?.lowercased()
         else {
@@ -241,8 +496,20 @@ final class TBTimer: NSObject, ObservableObject {
         switch command {
         case "startstop":
             startStop()
+        case "pause":
+            pause()
+        case "resume":
+            resume()
+        case "pauseresume", "togglepause":
+            togglePause()
+        case "extend", "add5":
+            extendTime()
+        case "shorten", "sub5":
+            shortenTime()
         case "skiprest":
             skipRest()
+        case "status":
+            copyStatusToPasteboard()
         case "show":
             TBStatusItem.shared?.showPopover(nil)
         case "hide":
@@ -250,6 +517,13 @@ final class TBTimer: NSObject, ObservableObject {
         default:
             print("url handling error: unknown command \(command)")
         }
+    }
+
+    private func copyStatusToPasteboard() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(statusJSON, forType: .string)
+        print(statusJSON)
     }
 
     // MARK: - State machine
@@ -301,8 +575,8 @@ final class TBTimer: NSObject, ObservableObject {
         stateMachine.addAnyHandler(.work => .rest, order: 0) { [weak self] _ in
             self?.onWorkFinish()
         }
-        stateMachine.addAnyHandler(.work => .any, order: 2) { [weak self] _ in
-            self?.onWorkEnd()
+        stateMachine.addAnyHandler(.work => .any, order: 2) { [weak self] context in
+            self?.onWorkEnd(context: context)
         }
         stateMachine.addAnyHandler(.any => .rest, order: 3) { [weak self] _ in
             self?.onRestStart()
@@ -330,6 +604,9 @@ final class TBTimer: NSObject, ObservableObject {
         }
 
         phase = .work
+        isPaused = false
+        pausedRemaining = 0
+        completedIntervalDuration = 0
         TBStatusItem.shared?.setIcon(name: .work)
         player.playWindup()
         player.startBackgroundSound()
@@ -341,13 +618,33 @@ final class TBTimer: NSObject, ObservableObject {
         player.playDing()
     }
 
-    private func onWorkEnd() {
+    private func onWorkEnd(context: TBStateMachine.Context) {
+        let completed = context.toState == .rest
+        let elapsed: TimeInterval
+        if completed {
+            elapsed = completedIntervalDuration > 0 ? completedIntervalDuration : totalDuration
+        } else {
+            elapsed = max(totalDuration - currentRemaining(), 0)
+        }
+        if completed || elapsed >= 1 {
+            logger.append(
+                event: TBLogEventWorkSession(
+                    duration: Int(elapsed.rounded()),
+                    completed: completed,
+                    goal: normalizedGoal
+                )
+            )
+        }
+        NotificationCenter.default.post(name: .tbSessionsDidChange, object: nil)
         player.stopBackgroundSound()
     }
 
     private func onRestStart() {
         let isLong = completedWorkIntervals >= max(workIntervalsInSet, 1)
         isLongRest = isLong
+        isPaused = false
+        pausedRemaining = 0
+        completedIntervalDuration = 0
 
         let length = isLong ? longRestIntervalLength : shortRestIntervalLength
         let body = NSLocalizedString(
@@ -378,6 +675,8 @@ final class TBTimer: NSObject, ObservableObject {
 
     private func onIdleStart() {
         phase = .idle
+        isPaused = false
+        pausedRemaining = 0
         stopTimer()
         player.stopBackgroundSound()
         completedWorkIntervals = 0
@@ -404,33 +703,77 @@ final class TBTimer: NSObject, ObservableObject {
         let duration = TimeInterval(seconds)
         totalDuration = duration
         timeLeft = duration
+        pausedRemaining = 0
+        completedIntervalDuration = 0
+        isPaused = false
         finishTime = Date().addingTimeInterval(duration)
-
-        let source = DispatchSource.makeTimerSource(queue: .main)
-        source.schedule(
-            deadline: .now() + .seconds(1),
-            repeating: .seconds(1),
-            leeway: .milliseconds(250)
-        )
-        source.setEventHandler { [weak self] in
-            self?.onTimerTick()
-        }
-
-        timer = source
-        source.resume()
+        startTimerSource()
         updateMenuBarTitle()
     }
 
-    private func stopTimer() {
+    private func startTimerSource() {
+        rescheduleTimerSource()
+    }
+
+    /// While the popover is open or the menu bar countdown is enabled we need
+    /// one tick per second. Otherwise schedule a single wake-up at the finish
+    /// time instead of waking the process 60 times a minute for nothing.
+    private func rescheduleTimerSource() {
         timer?.cancel()
         timer = nil
+
+        guard !isPaused, let finishTime, phase != .idle else {
+            return
+        }
+
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        if isPopoverVisible || showTimerInMenuBar {
+            source.schedule(
+                deadline: .now() + .seconds(1),
+                repeating: .seconds(1),
+                leeway: .milliseconds(250)
+            )
+        } else {
+            let delay = max(finishTime.timeIntervalSinceNow, 0.05)
+            source.schedule(
+                deadline: .now() + delay,
+                repeating: .never,
+                leeway: .milliseconds(100)
+            )
+        }
+        source.setEventHandler { [weak self] in
+            self?.onTimerTick()
+        }
+        timer = source
+        source.resume()
+    }
+
+    private func cancelTimerSource() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func stopTimer() {
+        cancelTimerSource()
         finishTime = nil
         timeLeft = 0
         totalDuration = 0
+        pausedRemaining = 0
+        isPaused = false
+    }
+
+    private func currentRemaining() -> TimeInterval {
+        if isPaused {
+            return max(pausedRemaining, 0)
+        }
+        if let finishTime {
+            return max(finishTime.timeIntervalSinceNow, 0)
+        }
+        return max(timeLeft, 0)
     }
 
     private func onTimerTick() {
-        guard let finishTime else {
+        guard !isPaused, let finishTime else {
             return
         }
 
@@ -448,8 +791,14 @@ final class TBTimer: NSObject, ObservableObject {
         }
 
         guard remaining <= 0 else {
+            // A one-shot sleep timer can wake a hair early; re-arm it.
+            if !isPopoverVisible && !showTimerInMenuBar {
+                rescheduleTimerSource()
+            }
             return
         }
+
+        completedIntervalDuration = totalDuration
 
         // Cancel before changing state. A new timer is created by the state
         // handler for the next interval; keeping the old source alive would
@@ -469,12 +818,27 @@ final class TBTimer: NSObject, ObservableObject {
     }
 
     private func updateMenuBarTitle() {
-        let title: String? = (phase == .idle || !showTimerInMenuBar) ? nil : timeString
+        let title: String?
+        if phase == .idle || !showTimerInMenuBar {
+            title = nil
+        } else if isPaused {
+            title = "⏸ \(timeString)"
+        } else {
+            title = timeString
+        }
         guard title != lastMenuBarTitle else {
             return
         }
         lastMenuBarTitle = title
         TBStatusItem.shared?.setTitle(title: title)
+    }
+
+    private var normalizedGoal: String? {
+        let goal = sessionGoal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !goal.isEmpty else {
+            return nil
+        }
+        return String(goal.prefix(80))
     }
 
     // MARK: - Helpers
