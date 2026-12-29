@@ -8,9 +8,9 @@
 </p>
 
 <p align="center">
-  <img src="screenshot.png" alt="TomatoBar running on macOS 27" width="300"/>
+  <img src="screenshot.png" alt="TomatoBar 4.1 running on macOS 27" width="300"/>
   <br/>
-  <sub>TomatoBar on macOS 27 — Liquid Glass, live progress dial, and editable timers.</sub>
+  <sub>TomatoBar 4.1 on macOS 27 — focus dial, ambience, local statistics, and editable timers.</sub>
 </p>
 
 ## Overview
