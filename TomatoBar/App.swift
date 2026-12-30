@@ -8,6 +8,7 @@ extension NSImage.Name {
     static let work = Self("BarIconWork")
     static let shortRest = Self("BarIconShortRest")
     static let longRest = Self("BarIconLongRest")
+    static let paused = Self("BarIconPaused")
 }
 
 @main
@@ -223,15 +224,12 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         schedulePopoverAnchorSync()
     }
 
-    func setIcon(name _: NSImage.Name) {
+    func setIcon(name: NSImage.Name) {
         guard let button = statusBarItem?.button else {
             return
         }
 
-        // Keep the tomato brand mark in every phase. The countdown in the
-        // title and the popover communicate the active state; changing the
-        // menu bar glyph is not necessary.
-        let image = NSImage(named: .idle)
+        let image = NSImage(named: name)
         image?.isTemplate = true
         button.image = image
     }
@@ -270,12 +268,20 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // replaces the GeometryReader-based sizing workaround from older
         // versions and keeps the popover correct across localizations.
         hostingController.view.layoutSubtreeIfNeeded()
-        let preferredSize = hostingController.preferredContentSize
-        let fittingSize = hostingController.view.fittingSize
-        popover.contentSize = NSSize(
-            width: preferredSize.width > 0 ? preferredSize.width : max(fittingSize.width, 320),
-            height: preferredSize.height > 0 ? preferredSize.height : max(fittingSize.height, 580)
-        )
+        var size = hostingController.preferredContentSize
+        if size.width <= 0 || size.height <= 0 {
+            // Only ask AppKit for a fitting size when SwiftUI did not provide
+            // one; computing it eagerly forces a second layout pass on every
+            // popover open.
+            let fittingSize = hostingController.view.fittingSize
+            if size.width <= 0 {
+                size.width = max(fittingSize.width, 320)
+            }
+            if size.height <= 0 {
+                size.height = max(fittingSize.height, 580)
+            }
+        }
+        popover.contentSize = size
 
         self.popover = popover
         return true
@@ -303,8 +309,8 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         pendingShowAttempts = nil
 
+        // Setting `isPopoverVisible` already refreshes the published countdown.
         timer?.isPopoverVisible = true
-        timer?.refreshTimeLeft()
         NSApp.activate(ignoringOtherApps: true)
         // The status item's width changes with the menu bar title, so make
         // sure the button has committed its final bounds before anchoring.
@@ -595,6 +601,9 @@ final class TBStatusItem: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_: Notification) {
         stopAnchorObservation()
         timer?.isPopoverVisible = false
+        // A sound preview belongs to the popover; stop it as soon as the UI
+        // that started it closes so the audio player is released right away.
+        timer?.player.stopBackgroundPreview()
 
         // Release the SwiftUI hosting graph after the close animation. It is
         // recreated on the next open instead of being retained for the rest of

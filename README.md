@@ -39,7 +39,8 @@ intervals.
 - Apple Shortcuts / App Intents support alongside the `tomatobar://` URL scheme
 - Actionable notifications with a **Skip break** action
 - Independent switches and previews for the focus start sound, focus end sound, and focus ambience, with fade in/out
-- Built-in focus ambience: ticking, light rain on leaves, waves, wind through leaves, babbling stream, forest, campfire, and thunderstorm (seamless loops)
+- Built-in focus ambience: ticking, light rain on banana leaves, waves, walking through fallen leaves, babbling stream, forest birds, campfire, and thunderstorm (seamless loops)
+- Menu bar glyph reflects the timer state: plain tomato when idle, W while focusing, R/L on breaks, and pause bars inside the plain tomato while paused
 - First-run guide, reset-to-defaults, VoiceOver labels and adjustable controls
 - Launch at login
 - Sandboxed, with no network access
@@ -147,12 +148,11 @@ TomatoBar project. The original copyright notice is preserved in `LICENSE`.
 
 Third-party assets:
  - Windup, ding, and ticking sounds are licensed from buddhabeats
- - Rain, waves, wind, stream, forest, campfire, and thunderstorm ambience loops are derived
-   from CC0 recordings published on Freesound (`TRP`'s "Rain, light close drops on leaves",
-   `YevgVerh` for waves, `kvgarlic`'s "SummerWindThroughOakLeaves", `hoshisato`'s babbling
-   brook, `pborel` for forest birds, `kyles` for campfire, and `Sandermotions` for storm;
-   earlier waves/forest/campfire/storm sources were gathered via
-   [voicenux](https://github.com/voicenux/voicenux)), trimmed, loudness-normalized, and
-   cross-faded into seamless loops
+ - Rain, waves, leaves, stream, forest, campfire, and thunderstorm ambience loops are derived
+   from CC0 recordings published on Freesound (`felix.blume`'s "Light rain in a field of
+   bananas trees", `SamsterBirdies`' "Calm ocean waves", `bassimat`'s "Walking on Dry Leaves
+   in Puglia", `hoshisato`'s babbling brook, `jalbrecht_d`'s "birds_morning_08062013",
+   `kyles` for campfire, and `papedo`'s "Thunder Rain long"), trimmed, loudness-normalized,
+   and cross-faded into seamless loops
  - The legacy in-house synthesizer `Tools/generate_ambience.swift` remains in the repo
    under the project's MIT license

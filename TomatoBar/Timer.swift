@@ -161,13 +161,25 @@ final class TBTimer: NSObject, ObservableObject {
 
     private let defaults: UserDefaults
     private let stateMachine = TBStateMachine(state: .idle)
-    private let notificationCenter = TBNotificationCenter()
+    /// Created on the first focus interval instead of at launch: notifications
+    /// are only needed once a timer actually runs, and touching
+    /// `UNUserNotificationCenter` at launch connects to `usernoted` (and asks
+    /// for permission) before the user has done anything.
+    private var notificationCenter: TBNotificationCenter?
     private let overrunTimeLimit: TimeInterval
 
     // MARK: - Timer
 
+    /// What the current `DispatchSourceTimer` is scheduled to do, so showing or
+    /// hiding the popover does not tear down and recreate an identical timer.
+    private enum TimerSchedule: Equatable {
+        case ticking
+        case oneShot(Date)
+    }
+
     private var finishTime: Date?
     private var timer: DispatchSourceTimer?
+    private var scheduled: TimerSchedule?
     private var wakeObserver: NSObjectProtocol?
     private var lastMenuBarTitle: String?
     private var pausedRemaining: TimeInterval = 0
@@ -219,9 +231,6 @@ final class TBTimer: NSObject, ObservableObject {
         }
         KeyboardShortcuts.onKeyUp(for: .shortenTimer) { [weak self] in
             self?.shortenTime()
-        }
-        notificationCenter.setActionHandler { [weak self] action in
-            self?.handleNotificationAction(action)
         }
 
         // `DispatchSourceTimer` does not fire while the Mac is asleep. Catch up
@@ -389,6 +398,7 @@ final class TBTimer: NSObject, ObservableObject {
         cancelTimerSource()
         timeLeft = remaining
         player.pauseBackgroundSound()
+        TBStatusItem.shared?.setIcon(name: .paused)
         updateMenuBarTitle()
     }
 
@@ -403,6 +413,7 @@ final class TBTimer: NSObject, ObservableObject {
         timeLeft = remaining
         startTimerSource()
         player.resumeBackgroundSound()
+        refreshStatusIcon()
         updateMenuBarTitle()
 
         if remaining <= 0 {
@@ -598,6 +609,9 @@ final class TBTimer: NSObject, ObservableObject {
     }
 
     private func onWorkStart() {
+        // Request notification permission now so break banners are allowed by
+        // the time the first interval ends.
+        ensureNotificationCenter()
         if isLongRest {
             completedWorkIntervals = 0
             isLongRest = false
@@ -654,7 +668,7 @@ final class TBTimer: NSObject, ObservableObject {
 
         phase = .rest
         TBStatusItem.shared?.setIcon(name: isLong ? .longRest : .shortRest)
-        notificationCenter.send(
+        ensureNotificationCenter().send(
             title: NSLocalizedString("TBTimer.onRestStart.title", comment: "Time's up title"),
             body: body,
             category: .restStarted
@@ -666,7 +680,7 @@ final class TBTimer: NSObject, ObservableObject {
         guard context.event != .skipRest else {
             return
         }
-        notificationCenter.send(
+        ensureNotificationCenter().send(
             title: NSLocalizedString("TBTimer.onRestFinish.title", comment: "Break is over title"),
             body: NSLocalizedString("TBTimer.onRestFinish.body", comment: "Break is over body"),
             category: .restFinished
@@ -683,6 +697,19 @@ final class TBTimer: NSObject, ObservableObject {
         isLongRest = false
         TBStatusItem.shared?.setIcon(name: .idle)
         updateMenuBarTitle()
+    }
+
+    @discardableResult
+    private func ensureNotificationCenter() -> TBNotificationCenter {
+        if let notificationCenter {
+            return notificationCenter
+        }
+        let center = TBNotificationCenter()
+        center.setActionHandler { [weak self] action in
+            self?.handleNotificationAction(action)
+        }
+        notificationCenter = center
+        return center
     }
 
     private func handleNotificationAction(_ action: TBNotification.Action) {
@@ -718,22 +745,37 @@ final class TBTimer: NSObject, ObservableObject {
     /// While the popover is open or the menu bar countdown is enabled we need
     /// one tick per second. Otherwise schedule a single wake-up at the finish
     /// time instead of waking the process 60 times a minute for nothing.
+    /// Only rebuild the source when the required cadence actually changes.
     private func rescheduleTimerSource() {
+        let desired: TimerSchedule?
+        if !isPaused, let finishTime, phase != .idle {
+            desired = (isPopoverVisible || showTimerInMenuBar)
+                ? .ticking
+                : .oneShot(finishTime)
+        } else {
+            desired = nil
+        }
+
+        if desired != nil, desired == scheduled, timer != nil {
+            return
+        }
+
         timer?.cancel()
         timer = nil
-
-        guard !isPaused, let finishTime, phase != .idle else {
+        scheduled = nil
+        guard let desired else {
             return
         }
 
         let source = DispatchSource.makeTimerSource(queue: .main)
-        if isPopoverVisible || showTimerInMenuBar {
+        switch desired {
+        case .ticking:
             source.schedule(
                 deadline: .now() + .seconds(1),
                 repeating: .seconds(1),
                 leeway: .milliseconds(250)
             )
-        } else {
+        case .oneShot(let finishTime):
             let delay = max(finishTime.timeIntervalSinceNow, 0.05)
             source.schedule(
                 deadline: .now() + delay,
@@ -745,12 +787,14 @@ final class TBTimer: NSObject, ObservableObject {
             self?.onTimerTick()
         }
         timer = source
+        scheduled = desired
         source.resume()
     }
 
     private func cancelTimerSource() {
         timer?.cancel()
         timer = nil
+        scheduled = nil
     }
 
     private func stopTimer() {
@@ -773,6 +817,11 @@ final class TBTimer: NSObject, ObservableObject {
     }
 
     private func onTimerTick() {
+        // A one-shot source has just fired (or caught up after wake); mark it
+        // spent so a retry arming it again is not mistaken for "unchanged".
+        if case .oneShot = scheduled {
+            scheduled = nil
+        }
         guard !isPaused, let finishTime else {
             return
         }
@@ -817,12 +866,27 @@ final class TBTimer: NSObject, ObservableObject {
         }
     }
 
+    /// Reflect the active phase in the menu bar glyph: plain tomato when
+    /// idle, W while focusing, R/L during breaks, and pause bars inside the
+    /// plain tomato while paused.
+    private func refreshStatusIcon() {
+        let name: NSImage.Name
+        if phase == .idle {
+            name = .idle
+        } else if isPaused {
+            name = .paused
+        } else if phase == .work {
+            name = .work
+        } else {
+            name = isLongRest ? .longRest : .shortRest
+        }
+        TBStatusItem.shared?.setIcon(name: name)
+    }
+
     private func updateMenuBarTitle() {
         let title: String?
         if phase == .idle || !showTimerInMenuBar {
             title = nil
-        } else if isPaused {
-            title = "⏸ \(timeString)"
         } else {
             title = timeString
         }

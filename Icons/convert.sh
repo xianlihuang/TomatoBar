@@ -7,6 +7,7 @@ BARICON_ICONSET_IDLE=${ASSETS_PATH}/BarIconIdle.imageset
 BARICON_ICONSET_WORK=${ASSETS_PATH}/BarIconWork.imageset
 BARICON_ICONSET_SHORT_REST=${ASSETS_PATH}/BarIconShortRest.imageset
 BARICON_ICONSET_LONG_REST=${ASSETS_PATH}/BarIconLongRest.imageset
+BARICON_ICONSET_PAUSED=${ASSETS_PATH}/BarIconPaused.imageset
 BARICON_FONT_NAME=SF-Compact-Rounded-Black
 BARICON_FONT_SIZE_BASE=8
 BARICON_TEXT_OFFSET_BASE=3
@@ -50,6 +51,31 @@ function convert_baricon() {
     done
 }
 
+# Pause glyph: two rounded transparent bars cut out of the plain tomato so
+# paused looks like the idle icon with a pause mark inside.
+function convert_baricon_paused() {
+    ICONSET_NAME=$1
+    for SCALE in $(seq 1 3); do
+        PIXELS=$((16*SCALE))
+        SCALE_NAME="@${SCALE}x"
+        if [ ${SCALE} -eq 1 ]; then
+            SCALE_NAME=""
+        fi
+        DEST_NAME="${ICONSET_NAME}/icon_16x16${SCALE_NAME}.png"
+        BASE_IMAGE=$(mktemp -t tbbaricon)
+        ${CONVERT} -resize "!${PIXELS}x${PIXELS}" ${BARICON_SRC} ${BASE_IMAGE}
+        case ${SCALE} in
+            1) BARS="roundrectangle 5,9 7,13 1,1 roundrectangle 9,9 11,13 1,1" ;;
+            2) BARS="roundrectangle 10,17 14,27 1.5,1.5 roundrectangle 18,17 22,27 1.5,1.5" ;;
+            *) BARS="roundrectangle 15,26 21,41 2,2 roundrectangle 27,26 33,41 2,2" ;;
+        esac
+        ${CONVERT} ${BASE_IMAGE} \
+            \( -size ${PIXELS}x${PIXELS} xc:none -fill white -draw "${BARS}" \) \
+            -alpha set -compose DstOut -composite ${DEST_NAME}
+        rm -f ${BASE_IMAGE}
+    done
+}
+
 if [ "$1" == "baricon" ]; then
     export LC_CTYPE="en_US.UTF-8" # Silences fontconfig warning
 
@@ -57,4 +83,5 @@ if [ "$1" == "baricon" ]; then
     convert_baricon ${BARICON_ICONSET_WORK} 'W'
     convert_baricon ${BARICON_ICONSET_SHORT_REST} 'R'
     convert_baricon ${BARICON_ICONSET_LONG_REST} 'L'
+    convert_baricon_paused ${BARICON_ICONSET_PAUSED}
 fi

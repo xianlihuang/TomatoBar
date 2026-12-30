@@ -438,6 +438,22 @@ final class TBPlayer: ObservableObject {
         resumeBackgroundPreview()
     }
 
+    /// Stop a running sound-chip preview when its popover goes away instead
+    /// of letting a sample keep playing (and keep the decoded loop allocated)
+    /// after the controls that started it have closed.
+    func stopBackgroundPreview() {
+        guard isPreviewingBackground else {
+            return
+        }
+        cancelBackgroundPreview()
+        backgroundPlayer?.stop()
+        backgroundPlayer?.currentTime = 0
+        if let player = backgroundPlayer {
+            player.volume = Float(Self.clamp(backgroundVolume))
+        }
+        releaseBackgroundPlayerIfIdle()
+    }
+
     private func resumeBackgroundPreview() {
         cancelBackgroundPreview()
         guard isBackgroundSoundEnabled, backgroundVolume > 0,

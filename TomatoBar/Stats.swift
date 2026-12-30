@@ -29,17 +29,27 @@ struct TBStatsSummary: Equatable {
 final class TBStatsStore: ObservableObject {
     @Published private(set) var summary = TBStatsSummary.empty
 
-    private let queue = DispatchQueue(label: "com.github.ivorotonin.TomatoBar.stats", qos: .utility)
+    /// One shared serial queue for every store instance. A popover rebuilds
+    /// its SwiftUI tree (and this store) on each open, so a per-instance queue
+    /// would create and tear down a worker thread each time.
+    private static let queue = DispatchQueue(
+        label: "com.github.ivorotonin.TomatoBar.stats",
+        qos: .utility
+    )
     private var loadGeneration = 0
 
     func reload() {
         loadGeneration += 1
         let generation = loadGeneration
-        queue.async { [weak self] in
+        Self.queue.async { [weak self] in
             let result = Self.loadSummary()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.loadGeneration == generation else { return }
-                self.summary = result
+                // Avoid invalidating the view when the log has not changed
+                // the numbers being displayed.
+                if self.summary != result {
+                    self.summary = result
+                }
             }
         }
     }
@@ -99,7 +109,67 @@ final class TBStatsStore: ObservableObject {
         return events.sorted { $0.timestamp < $1.timestamp }
     }
 
+    // MARK: - Cache
+
+    private struct LogFileStamp: Equatable {
+        let path: String
+        let size: UInt64?
+        let modified: TimeInterval?
+    }
+
+    private struct SummaryCacheKey: Equatable {
+        let logs: [LogFileStamp]
+        let day: Date
+        let timeZone: String
+        let firstWeekday: Int
+    }
+
+    private static let cacheLock = NSLock()
+    private static var cachedKey: SummaryCacheKey?
+    private static var cachedSummary: TBStatsSummary?
+
+    private static func cacheKey(now: Date, calendar: Calendar) -> SummaryCacheKey {
+        let fileManager = FileManager.default
+        let logs = logURLs().map { url -> LogFileStamp in
+            guard let attributes = try? fileManager.attributesOfItem(atPath: url.path) else {
+                return LogFileStamp(path: url.path, size: nil, modified: nil)
+            }
+            let size = (attributes[.size] as? NSNumber)?.uint64Value
+            let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970
+            return LogFileStamp(path: url.path, size: size, modified: modified)
+        }
+        return SummaryCacheKey(
+            logs: logs,
+            day: calendar.startOfDay(for: now),
+            timeZone: calendar.timeZone.identifier,
+            firstWeekday: calendar.firstWeekday
+        )
+    }
+
     static func loadSummary(now: Date = Date(), calendar: Calendar = .current) -> TBStatsSummary {
+        let key = cacheKey(now: now, calendar: calendar)
+
+        cacheLock.lock()
+        if cachedKey == key, let cachedSummary {
+            cacheLock.unlock()
+            return cachedSummary
+        }
+        cacheLock.unlock()
+
+        let summary = computeSummary(now: now, calendar: calendar)
+
+        cacheLock.lock()
+        cachedKey = key
+        cachedSummary = summary
+        cacheLock.unlock()
+        return summary
+    }
+
+    /// Parsing walks every line of the log (up to two 5 MB files). Reopening
+    /// the stats tab or switching back to it without new events is common, so
+    /// the cost is skipped whenever the log files and the calendar day are
+    /// unchanged.
+    private static func computeSummary(now: Date = Date(), calendar: Calendar = .current) -> TBStatsSummary {
         let events = parseEvents()
         let workSessionEvents = events.filter { $0.type == "worksession" }
         let workSessionTimes = workSessionEvents.map(\.timestamp)
